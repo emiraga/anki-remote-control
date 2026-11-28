@@ -6,16 +6,70 @@
 //
 
 import SwiftUI
+import WatchKit
 
+/// Which crown hints the user has already acted on. Kept in memory only, so
+/// the hints come back whenever the app is relaunched (closed or redeployed).
+@MainActor @Observable
+final class CrownHints {
+    static let shared = CrownHints()
+
+    var revealSeen = false
+    var gradeSeen = false
+
+    private init() {}
+}
+
+/// Crown turn (in crown units) that grades a card on the answer screen.
+private let gradeThreshold: Double = 3.0
+
+/// Reveal is crown-only: a wiggle (a bit up, then a bit down). A wiggle ends
+/// near where it started, so it can't carry over into a grading turn; the
+/// answer screen also waits for the crown to settle.
 struct QuestionScreen: View {
     let run: RunCommand
 
+    /// Once the user has revealed with the crown, the hint text is dropped
+    /// and Undo/Replay grow into the freed space.
+    private var hints = CrownHints.shared
+    @State private var crownValue: Double = 0.0
+    @State private var wiggle = WiggleDetector(leg: gradeThreshold / 3, window: 0.7)
+    /// Keeps the indicator full while the reveal is in flight.
+    @State private var revealing = false
+
     var body: some View {
         VStack(spacing: 6) {
-            PrimaryActionButton(title: "Reveal", color: .green) {
-                await run(.reveal)
+            WiggleIndicator(progress: revealing ? (1, 1) : wiggle.progress(for: crownValue))
+            if !hints.revealSeen {
+                VStack(spacing: 2) {
+                    Text("Wiggle crown")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text("↕ Reveal")
+                        .font(.headline)
+                        .foregroundStyle(.green)
+                }
+                .frame(maxHeight: .infinity)
             }
-            UndoReplayRow(run: run)
+            UndoReplayRow(run: run, expanded: hints.revealSeen)
+        }
+        .animation(.default, value: hints.revealSeen)
+        .crownControl(value: $crownValue, range: gradeThreshold) { value in
+            switch wiggle.feed(value) {
+            case .pending:
+                return false
+            case .timedOut:
+                return true
+            case .wiggle:
+                hints.revealSeen = true
+                revealing = true
+                WKInterfaceDevice.current().play(.click)
+                Task {
+                    await run(.reveal)
+                    revealing = false
+                }
+                return true
+            }
         }
     }
 }
@@ -23,48 +77,31 @@ struct QuestionScreen: View {
 /// Grading is crown-only: no Double Tap action here, so a stray gesture can't
 /// answer a card.
 struct AnswerScreen: View {
-    private let crownThreshold: Double = 3.0
-    /// Ignores further rotation right after grading, so one turn grades once.
-    private let crownCooldown: TimeInterval = 0.8
-
     let run: RunCommand
 
+    /// Once the user has graded with the crown, the labels are dropped and
+    /// Undo/Replay grow into the freed space.
+    private var hints = CrownHints.shared
     @State private var crownValue: Double = 0.0
-    @State private var lastCrownAction: Date = .distantPast
-    @FocusState private var crownFocused: Bool
 
     var body: some View {
         VStack(spacing: 6) {
-            CrownIndicator(value: crownValue, threshold: crownThreshold)
-                .frame(maxHeight: .infinity)
-            UndoReplayRow(run: run)
+            CrownIndicator(value: crownValue, threshold: gradeThreshold, showsHint: !hints.gradeSeen)
+                .frame(maxHeight: hints.gradeSeen ? nil : .infinity)
+            UndoReplayRow(run: run, expanded: hints.gradeSeen)
         }
-        .focusable()
-        .focused($crownFocused)
-        .onAppear { crownFocused = true }
-        .digitalCrownRotation(
-            $crownValue,
-            from: -crownThreshold,
-            through: crownThreshold,
-            sensitivity: .medium,
-            isContinuous: false,
-            isHapticFeedbackEnabled: false
-        )
-        .onChange(of: crownValue) { _, newValue in
-            let now = Date()
-            guard now.timeIntervalSince(lastCrownAction) > crownCooldown else {
-                crownValue = 0
-                return
-            }
-            if newValue >= crownThreshold {
-                lastCrownAction = now
-                crownValue = 0
+        .animation(.default, value: hints.gradeSeen)
+        .crownControl(value: $crownValue, range: gradeThreshold) { value in
+            guard abs(value) >= gradeThreshold else { return false }
+            hints.gradeSeen = true
+            if value > 0 {
+                WKInterfaceDevice.current().play(.success)
                 Task { await run(.answerGood) }
-            } else if newValue <= -crownThreshold {
-                lastCrownAction = now
-                crownValue = 0
+            } else {
+                WKInterfaceDevice.current().play(.retry)
                 Task { await run(.answerAgain) }
             }
+            return true
         }
     }
 }
@@ -152,16 +189,19 @@ struct PrimaryActionButton: View {
 
 struct UndoReplayRow: View {
     let run: RunCommand
+    /// Fill the available height instead of hugging the content.
+    var expanded: Bool = false
 
     var body: some View {
         HStack(spacing: 8) {
-            ActionButton(title: "Undo", subtitle: "↩", color: .orange) {
+            ActionButton(title: "Undo", subtitle: "↩", color: .orange, expanded: expanded) {
                 await run(.undo)
             }
-            ActionButton(title: "Replay", subtitle: "🔊", color: .blue) {
+            ActionButton(title: "Replay", subtitle: "🔊", color: .blue, expanded: expanded) {
                 await run(.replay)
             }
         }
+        .frame(maxHeight: expanded ? .infinity : nil)
     }
 }
 
@@ -184,20 +224,21 @@ struct ActionButton: View {
     let title: String
     let subtitle: String
     let color: Color
+    var expanded: Bool = false
     let action: () async -> Void
 
     var body: some View {
         Button {
             Task { await action() }
         } label: {
-            VStack(spacing: 0) {
+            VStack(spacing: expanded ? 4 : 0) {
                 Text(title)
-                    .font(.headline)
+                    .font(expanded ? .title3.bold() : .headline)
                 Text(subtitle)
-                    .font(.caption2)
+                    .font(expanded ? .title3 : .caption2)
                     .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: expanded ? .infinity : nil)
             .padding(.vertical, 6)
         }
         .buttonStyle(.bordered)
@@ -205,15 +246,45 @@ struct ActionButton: View {
     }
 }
 
+/// Two segments that fill as the crown turns out and then back; both full
+/// means the wiggle counted.
+struct WiggleIndicator: View {
+    let progress: (out: Double, back: Double)
+
+    var body: some View {
+        HStack(spacing: 4) {
+            segment(progress.out)
+            segment(progress.back)
+        }
+        .frame(height: 6)
+    }
+
+    private func segment(_ fraction: Double) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(.gray.opacity(0.3))
+                Capsule()
+                    .fill(.green)
+                    .frame(width: geo.size.width * fraction)
+            }
+        }
+    }
+}
+
 struct CrownIndicator: View {
     let value: Double
     let threshold: Double
+    /// Shows the "Turn crown" and Again/Good labels; otherwise just the track.
+    let showsHint: Bool
 
     var body: some View {
         VStack(spacing: 8) {
-            Text("Turn crown")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            if showsHint {
+                Text("Turn crown")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
             GeometryReader { geo in
                 let center = geo.size.width / 2
                 ZStack {
@@ -228,14 +299,16 @@ struct CrownIndicator: View {
                 .position(x: center, y: geo.size.height / 2)
             }
             .frame(height: 14)
-            HStack {
-                Text("← Again")
-                    .foregroundStyle(.red)
-                Spacer()
-                Text("Good →")
-                    .foregroundStyle(.green)
+            if showsHint {
+                HStack {
+                    Text("← Again")
+                        .foregroundStyle(.red)
+                    Spacer()
+                    Text("Good →")
+                        .foregroundStyle(.green)
+                }
+                .font(.headline)
             }
-            .font(.headline)
         }
     }
 }
