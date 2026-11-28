@@ -24,6 +24,9 @@ final class GestureHints {
 /// Crown turn (in crown units) that grades a card on the answer screen.
 private let gradeThreshold: Double = 3.0
 
+/// Crown turn (in crown units) each leg of the reveal wiggle must cover.
+private let wiggleLeg: Double = 0.4
+
 /// Reveal is crown-only: a wiggle (a bit up, then a bit down). A wiggle ends
 /// near where it started, so it can't carry over into a grading turn; the
 /// answer screen also waits for the crown to settle.
@@ -35,7 +38,7 @@ struct QuestionScreen: View {
     /// small line and the replay button grows into the freed space.
     private var hints = GestureHints.shared
     @State private var crownValue: Double = 0.0
-    @State private var wiggle = WiggleDetector(leg: gradeThreshold / 3, window: 0.7)
+    @State private var wiggle = WiggleDetector(leg: wiggleLeg, window: 0.4)
     /// Keeps the indicator full while the reveal is in flight.
     @State private var revealing = false
 
