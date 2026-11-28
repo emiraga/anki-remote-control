@@ -50,9 +50,9 @@ struct ContentView: View {
     private var screen: some View {
         switch server.ankiState?.view {
         case .question:
-            QuestionScreen(run: sendCommand)
+            QuestionScreen(replayable: server.ankiState?.replayable ?? false, run: sendCommand)
         case .answer:
-            AnswerScreen(run: sendCommand)
+            AnswerScreen(replayable: server.ankiState?.replayable ?? false, run: sendCommand)
         case .decks:
             DecksScreen(deck: server.ankiState?.deck, server: server, run: sendCommand)
         case .finished:

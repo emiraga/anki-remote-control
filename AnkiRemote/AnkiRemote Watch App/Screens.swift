@@ -28,10 +28,11 @@ private let gradeThreshold: Double = 3.0
 /// near where it started, so it can't carry over into a grading turn; the
 /// answer screen also waits for the crown to settle.
 struct QuestionScreen: View {
+    let replayable: Bool
     let run: RunCommand
 
-    /// Once the user has revealed with the crown, the hint text is dropped
-    /// and the replay button grows into the freed space.
+    /// Once the user has revealed with the crown, the hint shrinks to one
+    /// small line and the replay button grows into the freed space.
     private var hints = GestureHints.shared
     @State private var crownValue: Double = 0.0
     @State private var wiggle = WiggleDetector(leg: gradeThreshold / 3, window: 0.7)
@@ -41,7 +42,11 @@ struct QuestionScreen: View {
     var body: some View {
         VStack(spacing: 6) {
             WiggleIndicator(progress: revealing ? (1, 1) : wiggle.progress(for: crownValue))
-            if !hints.revealSeen {
+            if hints.revealSeen {
+                Text("↕ Wiggle to reveal")
+                    .font(.caption2)
+                    .foregroundStyle(.green)
+            } else {
                 VStack(spacing: 2) {
                     Text("Wiggle crown")
                         .font(.caption2)
@@ -52,7 +57,7 @@ struct QuestionScreen: View {
                 }
                 .frame(maxHeight: .infinity)
             }
-            ReplayButton(run: run, expanded: hints.revealSeen)
+            ReplayButton(run: run, replayable: replayable, expanded: hints.revealSeen)
         }
         .swipeToUndo { undo(run) }
         .animation(.default, value: hints.revealSeen)
@@ -79,18 +84,19 @@ struct QuestionScreen: View {
 /// Grading is crown-only: no Double Tap action here, so a stray gesture can't
 /// answer a card.
 struct AnswerScreen: View {
+    let replayable: Bool
     let run: RunCommand
 
-    /// Once the user has graded with the crown, the labels are dropped and
-    /// the replay button grows into the freed space.
+    /// Once the user has graded with the crown, the labels shrink and the
+    /// replay button grows into the freed space.
     private var hints = GestureHints.shared
     @State private var crownValue: Double = 0.0
 
     var body: some View {
         VStack(spacing: 6) {
-            CrownIndicator(value: crownValue, threshold: gradeThreshold, showsHint: !hints.gradeSeen)
+            CrownIndicator(value: crownValue, threshold: gradeThreshold, compact: hints.gradeSeen)
                 .frame(maxHeight: hints.gradeSeen ? nil : .infinity)
-            ReplayButton(run: run, expanded: hints.gradeSeen)
+            ReplayButton(run: run, replayable: replayable, expanded: hints.gradeSeen)
         }
         .swipeToUndo { undo(run) }
         .animation(.default, value: hints.gradeSeen)
@@ -199,16 +205,19 @@ private func undo(_ run: @escaping RunCommand) {
 }
 
 /// Round play button that replays the card's audio, with the swipe-to-undo
-/// hint under it until the user has swiped once.
+/// hint under it until the user has swiped once. Dimmed (but still tappable)
+/// when the card side has no audio to replay.
 struct ReplayButton: View {
     let run: RunCommand
+    let replayable: Bool
     /// Fill the available height instead of using a compact size.
     var expanded: Bool = false
 
     private var hints = GestureHints.shared
 
-    init(run: @escaping RunCommand, expanded: Bool = false) {
+    init(run: @escaping RunCommand, replayable: Bool, expanded: Bool = false) {
         self.run = run
+        self.replayable = replayable
         self.expanded = expanded
     }
 
@@ -223,9 +232,12 @@ struct ReplayButton: View {
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(Color(white: 0.25), .white)
                     .frame(maxHeight: expanded ? .infinity : 44)
+                    .opacity(replayable ? 1 : 0.3)
             }
             .buttonStyle(.plain)
+            .animation(.default, value: replayable)
             .accessibilityLabel("Replay audio")
+            .accessibilityValue(replayable ? "" : "No audio on this card")
             if !hints.undoSeen {
                 Text("Swipe → to undo")
                     .font(.caption2)
@@ -306,12 +318,13 @@ struct WiggleIndicator: View {
 struct CrownIndicator: View {
     let value: Double
     let threshold: Double
-    /// Shows the "Turn crown" and Again/Good labels; otherwise just the track.
-    let showsHint: Bool
+    /// Drops "Turn crown" and shows the Again/Good labels in small type, so
+    /// the screen stays recognizable without taking much space.
+    let compact: Bool
 
     var body: some View {
-        VStack(spacing: 8) {
-            if showsHint {
+        VStack(spacing: compact ? 4 : 8) {
+            if !compact {
                 Text("Turn crown")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -330,16 +343,14 @@ struct CrownIndicator: View {
                 .position(x: center, y: geo.size.height / 2)
             }
             .frame(height: 14)
-            if showsHint {
-                HStack {
-                    Text("← Again")
-                        .foregroundStyle(.red)
-                    Spacer()
-                    Text("Good →")
-                        .foregroundStyle(.green)
-                }
-                .font(.headline)
+            HStack {
+                Text("← Again")
+                    .foregroundStyle(.red)
+                Spacer()
+                Text("Good →")
+                    .foregroundStyle(.green)
             }
+            .font(compact ? .caption2 : .headline)
         }
     }
 }

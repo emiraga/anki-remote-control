@@ -29,6 +29,8 @@ class StateSnapshot(TypedDict):
     version: int
     view: View
     deck: str | None
+    # Whether replay would play anything on the side being shown.
+    replayable: bool
 
 
 class StateTracker:
@@ -75,6 +77,7 @@ class StateTracker:
             "version": self.version,
             "view": _current_view(),
             "deck": mw.col.decks.current()["name"] if mw.col else None,
+            "replayable": _can_replay(),
         }
 
     def install_hooks(self) -> None:
@@ -101,6 +104,25 @@ def _current_view() -> View:
     if mw.state in ("deckBrowser", "overview"):
         return "decks"
     return "other"
+
+
+def _can_replay() -> bool:
+    """Whether Reviewer.replayAudio() has any sound/TTS tags to play.
+
+    Mirrors aqt.reviewer.replay_audio. Audio a card plays from its own HTML/JS
+    is not an AV tag, so Anki's replay can't play it either.
+    """
+    reviewer = mw.reviewer
+    if mw.col is None or mw.state != "review" or reviewer.card is None:
+        return False
+    card = reviewer.card
+    if reviewer.state == "question":
+        return bool(card.question_av_tags())
+    if reviewer.state == "answer":
+        return bool(card.answer_av_tags()) or (
+            card.replay_question_audio_on_answer_side() and bool(card.question_av_tags())
+        )
+    return False
 
 
 tracker = StateTracker()

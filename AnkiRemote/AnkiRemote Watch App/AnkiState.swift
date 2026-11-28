@@ -27,6 +27,8 @@ struct AnkiState: Decodable, Equatable {
     let view: AnkiView
     /// Name of the currently selected deck.
     let deck: String?
+    /// Whether the shown card side has audio (sound or TTS) to replay.
+    let replayable: Bool
 
     /// Whether `other` is a later state than this one.
     func isSuperseded(by other: AnkiState) -> Bool {
