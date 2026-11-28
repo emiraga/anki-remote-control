@@ -1,11 +1,11 @@
 """HTTP server (Flask, bundled with Anki) receiving commands from the watch.
 
 Endpoints:
-    POST /reveal        - Return (reveal answer)
-    POST /undo          - Cmd+Z (undo)
-    POST /replay        - R (replay audio)
-    POST /answer/again  - 1 (Again)
-    POST /answer/good   - 3 (Good)
+    POST /reveal        - show answer (question side only)
+    POST /undo          - undo last operation
+    POST /replay        - replay audio
+    POST /answer/again  - rate Again (answer side only)
+    POST /answer/good   - rate Good (answer side only)
     POST /custom/<n>    - Ctrl+Shift+<n> where n is 0-9 (system keystroke)
     GET  /health        - health check
 """
@@ -13,6 +13,7 @@ Endpoints:
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 
 from aqt.addons import AddonManager
 from flask import Flask, jsonify, request
@@ -20,10 +21,13 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.serving import BaseWSGIServer, make_server
 
 from .anki_actions import (
-    NoActiveShortcut,
+    NotApplicable,
+    answer_card,
     press_ctrl_shift_digit,
+    replay_audio,
+    reveal_answer,
     run_on_main_and_wait,
-    trigger_shortcut,
+    undo,
 )
 
 # Anki writes "addon.<module>" loggers to logs/addons/<module>/<module>.log
@@ -31,8 +35,8 @@ logger = AddonManager.get_logger(__name__)
 app = Flask(__name__)
 
 
-@app.errorhandler(NoActiveShortcut)
-def _handle_no_active_shortcut(exc: NoActiveShortcut):
+@app.errorhandler(NotApplicable)
+def _handle_not_applicable(exc: NotApplicable):
     """Command not applicable in Anki's current state (e.g. not reviewing)."""
     logger.warning("%s", exc)
     return jsonify({"status": "error", "error": "not_applicable"}), 409
@@ -47,36 +51,35 @@ def _handle_unexpected(exc: Exception):
     return jsonify({"status": "error", "error": "internal", "detail": str(exc)}), 500
 
 
-def _shortcut_command(action: str, key: str):
+def _reviewer_command(action: str, fn: Callable[[], None]):
     logger.info("POST %s from %s", request.path, request.remote_addr)
-    run_on_main_and_wait(lambda: trigger_shortcut(key))
+    run_on_main_and_wait(fn)
     return jsonify({"status": "ok", "action": action})
 
 
 @app.post("/reveal")
 def reveal():
-    return _shortcut_command("reveal", "Return")
+    return _reviewer_command("reveal", reveal_answer)
 
 
 @app.post("/undo")
-def undo():
-    # Qt's "Ctrl" is Cmd on macOS.
-    return _shortcut_command("undo", "Ctrl+Z")
+def undo_last():
+    return _reviewer_command("undo", undo)
 
 
 @app.post("/replay")
 def replay():
-    return _shortcut_command("replay", "R")
+    return _reviewer_command("replay", replay_audio)
 
 
 @app.post("/answer/again")
 def answer_again():
-    return _shortcut_command("again", "1")
+    return _reviewer_command("again", lambda: answer_card(1))
 
 
 @app.post("/answer/good")
 def answer_good():
-    return _shortcut_command("good", "3")
+    return _reviewer_command("good", lambda: answer_card(3))
 
 
 @app.post("/custom/<int:n>")

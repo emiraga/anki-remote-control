@@ -1,9 +1,10 @@
 """Actions executed inside Anki in response to remote commands.
 
-Built-in commands trigger Anki's own QShortcut/QAction for a key sequence, so
-they behave exactly like a key press but need no window focus and no
-Accessibility permission. Custom commands post a real system keystroke, since
-their shortcuts may be handled outside Anki.
+Built-in commands call Anki's reviewer/undo APIs directly, guarded by the
+reviewer's state, so they need no window focus or Accessibility permission and
+can't be misinterpreted (e.g. Return on the answer side would rate the card).
+Custom commands post a real system keystroke, since their shortcuts may be
+handled outside Anki.
 """
 
 from __future__ import annotations
@@ -11,11 +12,12 @@ from __future__ import annotations
 import ctypes
 from collections.abc import Callable
 from concurrent.futures import Future
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from aqt import mw
 from aqt.addons import AddonManager
-from aqt.qt import QAction, QKeySequence, QShortcut
+from aqt.operations.collection import undo as collection_undo
+from aqt.reviewer import Reviewer
 
 # Anki writes "addon.<module>" loggers to logs/addons/<module>/<module>.log
 logger = AddonManager.get_logger(__name__)
@@ -25,8 +27,8 @@ MAIN_THREAD_TIMEOUT_SECS = 5.0
 T = TypeVar("T")
 
 
-class NoActiveShortcut(RuntimeError):
-    """No enabled Anki shortcut matches the key (e.g. not in the reviewer)."""
+class NotApplicable(RuntimeError):
+    """Command doesn't apply to Anki's current state (e.g. not reviewing)."""
 
 
 def run_on_main_and_wait(fn: Callable[[], T]) -> T:
@@ -38,7 +40,7 @@ def run_on_main_and_wait(fn: Callable[[], T]) -> T:
         # them via future.result() so Flask turns them into error responses.
         try:
             future.set_result(fn())
-        except NoActiveShortcut as exc:
+        except NotApplicable as exc:
             future.set_exception(exc)
         except Exception as exc:
             logger.exception("Remote command failed on main thread")
@@ -48,20 +50,43 @@ def run_on_main_and_wait(fn: Callable[[], T]) -> T:
     return future.result(timeout=MAIN_THREAD_TIMEOUT_SECS)
 
 
-def trigger_shortcut(key: str) -> None:
-    """Activate the enabled Anki shortcut bound to `key` (main thread only)."""
-    seq = QKeySequence(key)
-    for shortcut in mw.findChildren(QShortcut):
-        if shortcut.isEnabled() and shortcut.key() == seq:
-            logger.debug("Activating QShortcut %s", key)
-            shortcut.activated.emit()
-            return
-    for action in mw.findChildren(QAction):
-        if action.isEnabled() and seq in action.shortcuts():
-            logger.debug("Triggering QAction %r for %s", action.text(), key)
-            action.trigger()
-            return
-    raise NoActiveShortcut(f"No enabled Anki shortcut for {key!r} (state={mw.state})")
+ReviewerSide = Literal["question", "answer"]
+Ease = Literal[1, 2, 3, 4]
+
+
+def _reviewer(side: ReviewerSide | None = None) -> Reviewer:
+    """Return the active reviewer, optionally requiring it to show `side`."""
+    reviewer = mw.reviewer
+    if mw.state != "review" or reviewer.card is None:
+        raise NotApplicable(f"Not reviewing (state={mw.state})")
+    if side is not None and reviewer.state != side:
+        raise NotApplicable(f"Reviewer is on the {reviewer.state} side, need {side}")
+    return reviewer
+
+
+def reveal_answer() -> None:
+    """Show the answer side (main thread only); refuses if already shown."""
+    # Same path as Return on the question side: captures any typed answer first.
+    _reviewer("question")._getTypedAnswer()
+
+
+def answer_card(ease: Ease) -> None:
+    """Rate the current card (main thread only); requires the answer side."""
+    _reviewer("answer")._answerCard(ease)
+
+
+def replay_audio() -> None:
+    """Replay the current side's audio (main thread only)."""
+    _reviewer().replayAudio()
+
+
+def undo() -> None:
+    """Undo the last collection operation (main thread only)."""
+    if mw.col is None:
+        raise NotApplicable("No collection open")
+    if not mw.col.undo_status().undo:
+        raise NotApplicable("Nothing to undo")
+    collection_undo(parent=mw)
 
 
 # --- System keystrokes via CoreGraphics (no pyobjc available inside Anki) ---
