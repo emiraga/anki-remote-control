@@ -12,55 +12,37 @@ struct ContentView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var server = ServerConnection()
-    @State private var lastResult: String = ""
+    @State private var lastResult: CommandResult?
     @State private var isLoading = false
     @State private var crownValue: Double = 0.0
     @State private var lastCrownAction: Date = .distantPast
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 10) {
-                // Double Tap → reveal
+            VStack(spacing: 6) {
+                // Double Tap must target a visible button: the system picks it as
+                // the screen's primary action and highlights it when it fires.
                 Button {
-                    Task { await sendCommand("/reveal") }
+                    Task { await sendCommand(.reveal) }
                 } label: {
-                    EmptyView()
+                    Text("Reveal")
+                        .font(.title3.bold())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(width: 0, height: 0)
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
                 .handGestureShortcut(.primaryAction)
 
-                HStack(spacing: 12) {
-                    ActionButton(
-                        title: "Undo",
-                        subtitle: "↩",
-                        color: .orange
-                    ) {
-                        await sendCommand("/undo")
+                HStack(spacing: 8) {
+                    ActionButton(title: "Undo", subtitle: "↩", color: .orange) {
+                        await sendCommand(.undo)
                     }
-
-                    ActionButton(
-                        title: "Replay",
-                        subtitle: "🔊",
-                        color: .blue
-                    ) {
-                        await sendCommand("/replay")
+                    ActionButton(title: "Replay", subtitle: "🔊", color: .blue) {
+                        await sendCommand(.replay)
                     }
                 }
 
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(server.baseURL != nil ? .green : .red)
-                        .frame(width: 6, height: 6)
-                    if !lastResult.isEmpty {
-                        Text(lastResult)
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(isLoading ? .yellow : (lastResult == "OK" ? .green : .red))
-                    } else if server.baseURL == nil {
-                        Text("Searching…")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.yellow)
-                    }
-                }
+                statusLine
 
                 crownIndicator
 
@@ -92,11 +74,11 @@ struct ContentView: View {
                 if newValue >= crownThreshold {
                     lastCrownAction = now
                     crownValue = 0
-                    Task { await sendCommand("/answer/good") }
+                    Task { await sendCommand(.answerGood) }
                 } else if newValue <= -crownThreshold {
                     lastCrownAction = now
                     crownValue = 0
-                    Task { await sendCommand("/answer/again") }
+                    Task { await sendCommand(.answerAgain) }
                 }
             }
         }
@@ -110,10 +92,30 @@ struct ContentView: View {
             switch newPhase {
             case .active:
                 server.start()
+                Task { await server.warmUp() }
             case .inactive, .background:
                 server.stop()
             @unknown default:
                 break
+            }
+        }
+    }
+
+    private var statusLine: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(server.baseURL != nil ? .green : .red)
+                .frame(width: 6, height: 6)
+            if isLoading {
+                Text("…")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.yellow)
+            } else if let lastResult {
+                CommandResultText(result: lastResult)
+            } else if server.baseURL == nil {
+                Text("Searching…")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.yellow)
             }
         }
     }
@@ -146,46 +148,17 @@ struct ContentView: View {
         }
     }
 
-    func sendCommand(_ path: String) async {
+    private func sendCommand(_ command: RemoteCommand) async {
         isLoading = true
         defer { isLoading = false }
-
-        guard let baseURL = server.baseURL else {
-            lastResult = "No server"
-            return
-        }
-
-        guard let url = URL(string: baseURL + path) else {
-            lastResult = "Bad URL"
-            return
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 4
-
-        // Disable cookies/cache for raw speed
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-
-        do {
-            let (_, response) = try await URLSession.shared.data(for: request)
-            if let http = response as? HTTPURLResponse, http.statusCode == 200 {
-                lastResult = "OK"
-            } else {
-                lastResult = "Error"
-                server.rediscover()
-            }
-        } catch {
-            lastResult = error.localizedDescription
-            server.rediscover()
-        }
+        lastResult = await server.send(command)
     }
 }
 
 struct CustomCommandsView: View {
     let server: ServerConnection
 
-    @State private var lastResult: String = ""
+    @State private var lastResult: CommandResult?
 
     var body: some View {
         ScrollView {
@@ -197,9 +170,10 @@ struct CustomCommandsView: View {
                         GridItem(.flexible()),
                     ], spacing: 8
                 ) {
-                    ForEach(1...9, id: \.self) { n in
+                    // 1-9 then 0, matching a keyboard's digit row.
+                    ForEach([1, 2, 3, 4, 5, 6, 7, 8, 9, 0], id: \.self) { n in
                         Button {
-                            Task { await sendCommand("/custom/\(n)") }
+                            Task { lastResult = await server.send(.custom(n)) }
                         } label: {
                             Text("\(n)")
                                 .font(.body.monospacedDigit())
@@ -208,56 +182,36 @@ struct CustomCommandsView: View {
                         .buttonStyle(.bordered)
                         .tint(.orange)
                     }
-                    Button {
-                        Task { await sendCommand("/custom/0") }
-                    } label: {
-                        Text("0")
-                            .font(.body.monospacedDigit())
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.orange)
                 }
 
-                if !lastResult.isEmpty {
-                    Text(lastResult)
-                        .font(.caption2)
-                        .foregroundStyle(lastResult == "OK" ? .green : .red)
+                if let lastResult {
+                    CommandResultText(result: lastResult)
                 }
             }
             .padding(.horizontal)
         }
         .navigationTitle("Custom")
     }
+}
 
-    private func sendCommand(_ path: String) async {
-        guard let baseURL = server.baseURL else {
-            lastResult = "No server"
-            return
-        }
+struct CommandResultText: View {
+    let result: CommandResult
 
-        guard let url = URL(string: baseURL + path) else {
-            lastResult = "Bad URL"
-            return
-        }
+    var body: some View {
+        Text(result.label)
+            .font(.system(.caption, design: .monospaced))
+            .foregroundStyle(color)
+            .lineLimit(1)
+    }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 5
-
-        do {
-            let (_, response) = try await URLSession.shared.data(for: request)
-            if let http = response as? HTTPURLResponse, http.statusCode == 200 {
-                lastResult = "OK"
-            } else {
-                lastResult = "Error"
-            }
-        } catch {
-            lastResult = error.localizedDescription
+    private var color: Color {
+        switch result {
+        case .ok: .green
+        case .notApplicable: .yellow
+        case .failed: .red
         }
     }
 }
-
 
 struct ActionButton: View {
     let title: String
@@ -269,7 +223,7 @@ struct ActionButton: View {
         Button {
             Task { await action() }
         } label: {
-            VStack(spacing: 2) {
+            VStack(spacing: 0) {
                 Text(title)
                     .font(.headline)
                 Text(subtitle)
@@ -277,7 +231,7 @@ struct ActionButton: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
+            .padding(.vertical, 6)
         }
         .buttonStyle(.bordered)
         .tint(color)
