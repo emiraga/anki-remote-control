@@ -8,14 +8,15 @@
 import SwiftUI
 import WatchKit
 
-/// Which crown hints the user has already acted on. Kept in memory only, so
-/// the hints come back whenever the app is relaunched (closed or redeployed).
+/// Which gesture hints the user has already acted on. Kept in memory only,
+/// so the hints come back whenever the app is relaunched (closed or redeployed).
 @MainActor @Observable
-final class CrownHints {
-    static let shared = CrownHints()
+final class GestureHints {
+    static let shared = GestureHints()
 
     var revealSeen = false
     var gradeSeen = false
+    var undoSeen = false
 
     private init() {}
 }
@@ -30,8 +31,8 @@ struct QuestionScreen: View {
     let run: RunCommand
 
     /// Once the user has revealed with the crown, the hint text is dropped
-    /// and Undo/Replay grow into the freed space.
-    private var hints = CrownHints.shared
+    /// and the replay button grows into the freed space.
+    private var hints = GestureHints.shared
     @State private var crownValue: Double = 0.0
     @State private var wiggle = WiggleDetector(leg: gradeThreshold / 3, window: 0.7)
     /// Keeps the indicator full while the reveal is in flight.
@@ -51,8 +52,9 @@ struct QuestionScreen: View {
                 }
                 .frame(maxHeight: .infinity)
             }
-            UndoReplayRow(run: run, expanded: hints.revealSeen)
+            ReplayButton(run: run, expanded: hints.revealSeen)
         }
+        .swipeToUndo { undo(run) }
         .animation(.default, value: hints.revealSeen)
         .crownControl(value: $crownValue, range: gradeThreshold) { value in
             switch wiggle.feed(value) {
@@ -80,16 +82,17 @@ struct AnswerScreen: View {
     let run: RunCommand
 
     /// Once the user has graded with the crown, the labels are dropped and
-    /// Undo/Replay grow into the freed space.
-    private var hints = CrownHints.shared
+    /// the replay button grows into the freed space.
+    private var hints = GestureHints.shared
     @State private var crownValue: Double = 0.0
 
     var body: some View {
         VStack(spacing: 6) {
             CrownIndicator(value: crownValue, threshold: gradeThreshold, showsHint: !hints.gradeSeen)
                 .frame(maxHeight: hints.gradeSeen ? nil : .infinity)
-            UndoReplayRow(run: run, expanded: hints.gradeSeen)
+            ReplayButton(run: run, expanded: hints.gradeSeen)
         }
+        .swipeToUndo { undo(run) }
         .animation(.default, value: hints.gradeSeen)
         .crownControl(value: $crownValue, range: gradeThreshold) { value in
             guard abs(value) >= gradeThreshold else { return false }
@@ -142,6 +145,7 @@ struct FinishedScreen: View {
                 DeckPickerLink(server: server, run: run)
             }
         }
+        .swipeToUndo { undo(run) }
     }
 }
 
@@ -187,18 +191,45 @@ struct PrimaryActionButton: View {
     }
 }
 
-struct UndoReplayRow: View {
+/// Undo triggered by swiping right; once used, the swipe hint is dropped.
+@MainActor
+private func undo(_ run: @escaping RunCommand) {
+    GestureHints.shared.undoSeen = true
+    Task { await run(.undo) }
+}
+
+/// Round play button that replays the card's audio, with the swipe-to-undo
+/// hint under it until the user has swiped once.
+struct ReplayButton: View {
     let run: RunCommand
-    /// Fill the available height instead of hugging the content.
+    /// Fill the available height instead of using a compact size.
     var expanded: Bool = false
 
+    private var hints = GestureHints.shared
+
+    init(run: @escaping RunCommand, expanded: Bool = false) {
+        self.run = run
+        self.expanded = expanded
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
-            ActionButton(title: "Undo", subtitle: "↩", color: .orange, expanded: expanded) {
-                await run(.undo)
+        VStack(spacing: 2) {
+            Button {
+                Task { await run(.replay) }
+            } label: {
+                Image(systemName: "play.circle.fill")
+                    .resizable()
+                    .scaledToFit()
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(Color(white: 0.25), .white)
+                    .frame(maxHeight: expanded ? .infinity : 44)
             }
-            ActionButton(title: "Replay", subtitle: "🔊", color: .blue, expanded: expanded) {
-                await run(.replay)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Replay audio")
+            if !hints.undoSeen {
+                Text("Swipe → to undo")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(maxHeight: expanded ? .infinity : nil)
