@@ -10,9 +10,11 @@ from aqt.qt import QAction
 from aqt.utils import qconnect, showInfo
 
 from . import bonjour, server
+from .anki_state import tracker
 
 PORT = 27701
 
+tracker.install_hooks()
 _http_server = server.start(PORT)
 _bonjour = bonjour.Advertisement(PORT)
 

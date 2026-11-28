@@ -13,6 +13,9 @@ Examples:
     ./anki_remote_client.py reveal
     ./anki_remote_client.py good
     ./anki_remote_client.py custom 3
+    ./anki_remote_client.py state --after 12      # long-poll until the state changes
+    ./anki_remote_client.py decks
+    ./anki_remote_client.py study-deck 1712345678901
     ./anki_remote_client.py --discover health   # find server via Bonjour, like the watch
     ./anki_remote_client.py discover            # only show what Bonjour advertises
 """
@@ -25,11 +28,14 @@ import urllib.request
 
 SERVICE_TYPE = "_ankiremote._tcp.local."
 DISCOVERY_TIMEOUT_SECS = 5.0
-REQUEST_TIMEOUT_SECS = 10.0
+# Above the server's 25 s long-poll window.
+REQUEST_TIMEOUT_SECS = 30.0
 
 # command name -> (HTTP method, path)
 COMMANDS: dict[str, tuple[str, str]] = {
     "health": ("GET", "/health"),
+    "decks": ("GET", "/decks"),
+    "study": ("POST", "/study"),
     "reveal": ("POST", "/reveal"),
     "undo": ("POST", "/undo"),
     "replay": ("POST", "/replay"),
@@ -94,6 +100,10 @@ def main() -> None:
         sub.add_parser(name, help=f"{method} {path}")
     custom = sub.add_parser("custom", help="POST /custom/<n> (Ctrl+Shift+<n>)")
     custom.add_argument("n", type=int, choices=range(10), metavar="N", help="0-9")
+    state = sub.add_parser("state", help="GET /state[?after=V] (long-polls with --after)")
+    state.add_argument("--after", type=int, help="wait until the state version differs from this")
+    study_deck = sub.add_parser("study-deck", help="POST /study/<deck_id>")
+    study_deck.add_argument("deck_id", type=int)
     sub.add_parser("discover", help="show the Bonjour advertisement and exit")
     args = parser.parse_args()
 
@@ -107,6 +117,11 @@ def main() -> None:
 
     if args.command == "custom":
         send(host, port, "POST", f"/custom/{args.n}")
+    elif args.command == "state":
+        query = "" if args.after is None else f"?after={args.after}"
+        send(host, port, "GET", f"/state{query}")
+    elif args.command == "study-deck":
+        send(host, port, "POST", f"/study/{args.deck_id}")
     else:
         send(host, port, *COMMANDS[args.command])
 

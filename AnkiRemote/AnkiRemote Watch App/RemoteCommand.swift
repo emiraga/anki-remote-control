@@ -10,7 +10,7 @@ struct RemoteCommand {
     let path: String
     /// Safe to resend when the first attempt's outcome is unknown (e.g. it timed
     /// out after reaching Anki): the add-on's state guards reject a duplicate
-    /// reveal/answer with 409, and a duplicate replay is harmless. Undo and custom
+    /// reveal/answer/study with 409, and a duplicate replay is harmless. Undo and custom
     /// commands would run twice, so they are never retried.
     let isRetryable: Bool
 
@@ -19,6 +19,12 @@ struct RemoteCommand {
     static let replay = RemoteCommand(path: "/replay", isRetryable: true)
     static let answerAgain = RemoteCommand(path: "/answer/again", isRetryable: true)
     static let answerGood = RemoteCommand(path: "/answer/good", isRetryable: true)
+
+    static let study = RemoteCommand(path: "/study", isRetryable: true)
+
+    static func study(deckID: Int) -> RemoteCommand {
+        RemoteCommand(path: "/study/\(deckID)", isRetryable: true)
+    }
 
     static func custom(_ n: Int) -> RemoteCommand {
         RemoteCommand(path: "/custom/\(n)", isRetryable: false)

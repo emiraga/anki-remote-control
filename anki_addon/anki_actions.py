@@ -12,8 +12,9 @@ from __future__ import annotations
 import ctypes
 from collections.abc import Callable
 from concurrent.futures import Future
-from typing import Literal, TypeVar
+from typing import Literal, TypedDict, TypeVar
 
+from anki.decks import DeckId, DeckTreeNode
 from aqt import mw
 from aqt.addons import AddonManager
 from aqt.operations.collection import undo as collection_undo
@@ -87,6 +88,58 @@ def undo() -> None:
     if not mw.col.undo_status().undo:
         raise NotApplicable("Nothing to undo")
     collection_undo(parent=mw)
+
+
+class DeckInfo(TypedDict):
+    id: int
+    name: str
+    # Nesting level, 0 for top-level decks.
+    depth: int
+    # Cards due today (new + learning + review) after deck limits, incl. subdecks.
+    due: int
+
+
+def deck_list() -> list[DeckInfo]:
+    """All decks in deck-browser order, flattened (main thread only)."""
+    if mw.col is None:
+        raise NotApplicable("No collection open")
+    decks: list[DeckInfo] = []
+
+    def visit(node: DeckTreeNode, depth: int) -> None:
+        decks.append({
+            "id": node.deck_id,
+            "name": node.name,
+            "depth": depth,
+            "due": node.new_count + node.learn_count + node.review_count,
+        })
+        for child in node.children:
+            visit(child, depth + 1)
+
+    for top in mw.col.sched.deck_due_tree().children:
+        visit(top, 0)
+    return decks
+
+
+def study_current_deck() -> None:
+    """Start reviewing the selected deck, like "Study Now" (main thread only)."""
+    if mw.col is None or mw.state not in ("deckBrowser", "overview"):
+        raise NotApplicable(f"Can only start studying from the deck screens (state={mw.state})")
+    # Same as the overview screen's "Study Now" link.
+    mw.col.startTimebox()
+    mw.moveToState("review")
+    if mw.state != "review":
+        # The reviewer found nothing due and went back to the overview.
+        raise NotApplicable("No cards due in this deck")
+
+
+def study_deck(deck_id: int) -> None:
+    """Select `deck_id` and start reviewing it (main thread only)."""
+    if mw.col is None or mw.col.decks.name_if_exists(DeckId(deck_id)) is None:
+        raise NotApplicable(f"No deck with id {deck_id}")
+    if mw.state not in ("deckBrowser", "overview"):
+        raise NotApplicable(f"Can only start studying from the deck screens (state={mw.state})")
+    mw.col.decks.select(DeckId(deck_id))
+    study_current_deck()
 
 
 # --- System keystrokes via CoreGraphics (no pyobjc available inside Anki) ---
